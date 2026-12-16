@@ -47,6 +47,7 @@ label.chk{display:block;padding:3px 0}
 <p>Всегда на конечной:</p><div id="fin"></div></details>
 <details><summary>Повторяющиеся сообщения</summary><div id="ext"></div><button id="addx">Добавить повтор</button></details>
 <section><b>Резервная копия</b><div class="row"><button id="bk">Сохранить себе</button></div><p><small>Восстановление из архива заменит все информаторы и настройки.</small></p><label>Восстановить из архива<br><input type="file" id="rs" accept=".zip,application/zip"></label><p id="msg" role="status"></p></section>
+<section><b>Сброс звуков</b><p><small>Фразы и мелодия станут стандартными, названия остановок будет читать голос устройства. Служебные и повторяющиеся сообщения удалятся. Остановки и координаты останутся.</small></p><div class="row"><button data-reset="one">Сбросить этот информатор</button><button data-reset="all">Сбросить все</button></div></section>
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script>
@@ -110,14 +111,14 @@ function say(text){return new Promise(ok=>{if(!window.speechSynthesis)return ok(
 async function play(){
  const f=I(),i=f.i,n=i>>1,d=i&1,s=f.st[n];if(!s)return;
  const my=++run,end=limit();$('play').textContent='Стоп';
- const q=[],rec=id=>q.push(()=>sound(id));
+ const q=[],rec=id=>q.push(()=>sound(id)),stn=x=>q.push(()=>x.tts?say(x.name):sound(x.id));
  const phrase=k=>q.push(()=>I().ph[k]?sound(I().ph[k]):k==='last'?null:say(PH[k]));
  const add=id=>{if(svcName(id))rec(id)};
  const custom=end<f.st.length-1,atEnd=d?n+1===end:n===end;
  const act={
   gong:()=>q.push(()=>{if(f.ph.gong)return sound(f.ph.gong);mem.chime??=chime();return sound('chime')}),
-  stop:()=>phrase('stop'),name:()=>rec(s.id),next:()=>phrase('next'),nname:()=>rec(f.st[n+1].id),
-  pre:()=>{if(atEnd)phrase('pre')},to:()=>{if(custom)phrase('to')},tname:()=>{if(custom)rec(f.st[end].id)},
+  stop:()=>phrase('stop'),name:()=>stn(s),next:()=>phrase('next'),nname:()=>stn(f.st[n+1]),
+  pre:()=>{if(atEnd)phrase('pre')},to:()=>{if(custom)phrase('to')},tname:()=>{if(custom)stn(f.st[end])},
   last:()=>{if(d?custom:atEnd)phrase('last')},
   msg:()=>{s[d?'d':'a'].forEach(add);if(!d&&atEnd)f.fin.forEach(add)},
   rep:()=>f.ext.forEach(x=>{const a=2*f.st.findIndex(y=>y.num>=x.from);if(a>=0&&i>=a&&(i-a)%Math.max(1,x.every)===0)add(x.id)})};
@@ -196,8 +197,17 @@ document.addEventListener('click',e=>{const m=e.target.dataset.here;if(m===undef
 document.addEventListener('change',e=>{const m=e.target.dataset.geo;if(m===undefined)return;const v=e.target.value.split(/[,;\s]+/).filter(Boolean).map(Number);
  I().st[+m].pos=v.length===2&&v.every(Number.isFinite)?v:null;save();render(m+':a')});
 
+document.addEventListener('click',async e=>{const b=e.target,t=b.dataset.reset;if(!t)return;
+ if(!b.dataset.sure){b.dataset.sure=1;const was=b.textContent;b.textContent='Точно сбросить?';setTimeout(()=>{delete b.dataset.sure;b.textContent=was},3000);return}
+ delete b.dataset.sure;b.textContent=t==='all'?'Сбросить все':'Сбросить этот информатор';stop();
+ const before=ids(cfg);
+ for(const f of t==='all'?cfg.inf:[I()]){f.st.forEach(s=>{s.tts=true;s.a=[];s.d=[]});f.ph={};f.svc=[];f.ext=[];f.fin=[]}
+ await save();const keep=new Set(ids(cfg));
+ for(const id of before)if(!keep.has(id)){delete mem[id];try{await req(tx('readwrite').delete(id))}catch(x){}}
+ render()});
+
 const note=t=>$('msg').textContent=t;
-const ids=c=>[...new Set(c.inf.flatMap(f=>[...f.st.map(s=>s.id),...f.svc.map(s=>s.id),...Object.values(f.ph)]))];
+const ids=c=>[...new Set(c.inf.flatMap(f=>[...f.st.filter(s=>!s.tts).map(s=>s.id),...f.svc.map(s=>s.id),...Object.values(f.ph)]))];
 $('bk').onclick=async()=>{try{
  note('Собираю архив…');const zip=new JSZip(),files={};let lost=0;
  for(const id of ids(cfg)){const b=await get(id);if(!b){lost++;continue}
