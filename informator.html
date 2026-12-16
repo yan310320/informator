@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Информатор остановок</title>
+<meta name="claude:search" content="Информатор для автобуса и метро: проигрывает загруженные записи остановок по порядку, добавляет служебные сообщения и объявляет нестандартную конечную. Похоже на пульт водителя.">
+<style>
+:root{box-sizing:border-box;color-scheme:light;--bg:#e8ebee;--card:#fff;--ink:#17202a;--mut:#5d6975;--acc:#0b5cad;--line:#c5ccd3;padding-top:env(safe-area-inset-top,0);padding-bottom:env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#12171c;--card:#1d242c;--ink:#eef2f5;--mut:#9aa7b4;--acc:#2f86db;--line:#36414c}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#12171c;--card:#1d242c;--ink:#eef2f5;--mut:#9aa7b4;--acc:#2f86db;--line:#36414c}
+*{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding:12px}
+section,details{background:var(--card);border-radius:10px;padding:12px;margin-bottom:10px}
+summary{font-weight:600;cursor:pointer}
+button,select,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px;max-width:100%}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.grow{flex:1;min-width:0}
+#board{background:#101418;color:#ffb627;text-align:center;border-radius:10px;padding:16px;margin-bottom:10px}
+#board b{display:block;font-size:1.8rem;overflow-wrap:anywhere}
+#ctl{display:grid;grid-template-columns:1fr 2fr 1fr;gap:6px;margin-bottom:10px}
+#ctl button{padding:18px 4px;font-size:1.1rem}
+#play{background:var(--acc);border-color:var(--acc);color:#fff}
+ol{list-style:none;padding:0;margin:0}
+li{border-top:1px solid var(--line);padding:6px 0}
+li.cur>.row>.st{border-color:var(--acc);border-width:3px;font-weight:700}
+li.off{opacity:.4}
+.st{text-align:left}
+small{color:var(--mut)}
+label.chk{display:block;padding:3px 0}
+</style>
+</head>
+<body>
+<main>
+<section><div class="row" style="margin:0"><select id="sel" class="grow" aria-label="Информатор"></select><button id="add">Новый</button><button id="del">Удалить</button></div>
+<div class="row"><input id="line" size="5" placeholder="Линия" aria-label="Номер линии"><input id="name" class="grow" placeholder="Название" aria-label="Название"></div></section>
+<div id="board" aria-live="polite"></div>
+<div id="ctl"><button id="prev">Назад</button><button id="play">Пуск</button><button id="next">Вперёд</button></div>
+<div id="quick" class="row" style="margin:0 0 10px"></div>
+<section><label><input type="checkbox" id="gps"> Объявлять по GPS</label> <label>радиус, м <input type="number" id="rad" min="20" style="width:5em"></label><p id="gst" role="status"><small>Координаты остановки задаются кнопкой «+» у прибытия.</small></p><button id="rev">Создать обратный маршрут</button></section>
+<section><label>Конечная сегодня<br><select id="term" style="width:100%"></select></label><ol id="list"></ol></section>
+<details><summary>Названия остановок</summary><p><small>Имя файла: «01 Малиновая ул.», «02 Вокзал». Формат mp3, m4a и другие.</small></p><input type="file" id="fst" accept="audio/*,.m4a,audio/mp4" multiple></details>
+<details><summary>Фразы объявлений</summary><p><small>Название файла любое. Галочка значит, что запись загружена.</small></p><div id="phr"></div></details>
+<details><summary>Порядок объявлений</summary><p><small>Галочка включает часть, стрелки меняют порядок. Свой у каждого информатора.</small></p><div id="ord"></div></details>
+<details><summary>Служебные сообщения</summary><p><small>Свои у каждого информатора. Название берётся из имени файла.</small></p><input type="file" id="fsv" accept="audio/*,.m4a,audio/mp4" multiple><div id="svc"></div>
+<p>Всегда на конечной:</p><div id="fin"></div></details>
+<details><summary>Повторяющиеся сообщения</summary><div id="ext"></div><button id="addx">Добавить повтор</button></details>
+<section><b>Резервная копия</b><div class="row"><button id="bk">Сохранить себе</button></div><p><small>Восстановление из архива заменит все информаторы и настройки.</small></p><label>Восстановить из архива<br><input type="file" id="rs" accept=".zip,application/zip"></label><p id="msg" role="status"></p></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const blank=()=>({id:uid(),name:'Новый информатор',line:'1',st:[],ext:[],fin:[],term:'',i:0});
+let cfg={inf:[blank()],cur:0},db,mem={},run=0,audio=new Audio(),stopCur=null;
+const I=()=>cfg.inf[cfg.cur];
+
+function fix(f){f.svc??=structuredClone(cfg.svc||[]);f.ph??={...cfg.ph};
+ if(f.ord)for(const a of Object.values(f.ord))if(!a.some(x=>x[0]==='gong'))a.unshift(['gong',true]);
+ f.ord??=structuredClone(cfg.ord||Object.fromEntries(Object.entries(DEF).map(([t,a])=>[t,a.map(k=>[k,!(t==='d'&&k==='last')])])))}
+
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const tx=m=>db.transaction('kv',m).objectStore('kv');
+async function put(k,v){mem[k]=v;try{await req(tx('readwrite').put(v,k))}catch(e){warn()}}
+async function get(k){try{return await req(tx('readonly').get(k))??mem[k]}catch(e){return mem[k]}}
+function warn(){$('board').innerHTML='<b>Не удалось сохранить</b>Данные пропадут после закрытия страницы'}
+const save=()=>put('cfg',cfg);
+
+const PART={gong:'Мелодия',stop:'«Остановка»',name:'Название остановки',last:'Запись после названия конечной',next:'«Следующая остановка»',nname:'Название следующей',pre:'«Следующая — конечная»',to:'«Автобус следует до остановки»',tname:'Название конечной',msg:'Служебные сообщения',rep:'Повторяющиеся сообщения'};
+const DEF={a:['gong','stop','name','last','msg','rep'],d:['gong','next','nname','pre','to','tname','last','msg','rep']};
+const PH={gong:'Мелодия (без файла — стандартный сигнал)',stop:'Остановка',next:'Следующая остановка',to:'Автобус следует до остановки',pre:'Следующая — конечная',last:'После названия конечной'};
+const label=(s,d,nx)=>d?'Отправление → '+nx.name:'Прибытие: '+s.name;
+function limit(){const f=I(),k=f.st.findIndex(s=>s.num===+f.term&&f.term!=='');return k<0?f.st.length-1:k}
+const svcName=id=>I().svc.find(s=>s.id===id)?.name;
+const checks=(arr,attr)=>I().svc.map(s=>`<label class="chk"><input type="checkbox" ${attr} value="${s.id}" ${arr.includes(s.id)?'checked':''}> ${esc(s.name)}</label>`).join('')||'<small>Сначала загрузите служебные сообщения.</small>';
+
+function render(open){
+ const f=I(),end=limit(),max=Math.max(0,2*end);f.i=Math.max(0,Math.min(f.i,max));
+ $('sel').innerHTML=cfg.inf.map((x,n)=>`<option value="${n}">${esc(x.line)}: ${esc(x.name)}</option>`).join('');
+ $('sel').value=cfg.cur;$('line').value=f.line;$('name').value=f.name;
+ const n=f.i>>1,d=f.i&1,c=f.st[n];
+ $('board').innerHTML=c?`Линия ${esc(f.line)}<b>${esc((d?f.st[n+1]:c).name)}</b>${d?'Следующая остановка':'Прибытие'}`:'<b>Нет остановок</b>Откройте «Названия остановок» и выберите файлы';
+ $('term').innerHTML='<option value="">По маршруту</option>'+f.st.map(s=>`<option value="${s.num}">${esc(s.name)}</option>`).join('');
+ $('term').value=f.term;
+ let html='';
+ for(let i=0;i<2*f.st.length-1;i++){const m=i>>1,dep=i&1,s=f.st[m],k=m+':'+(dep?'d':'a'),arr=s[dep?'d':'a'];
+  const geo=dep?'':`<div class="row"><input class="grow" data-geo="${m}" placeholder="широта, долгота" value="${s.pos?s.pos.join(', '):''}"><button data-here="${m}">Я здесь</button></div>`;
+  html+=`<li class="${i===f.i?'cur':''} ${i>max?'off':''}"><div class="row" style="margin:0"><button class="st grow" data-go="${i}">${esc(label(s,dep,f.st[m+1]))}${!dep&&s.pos?' 📍':''}</button><button data-open="${k}" aria-label="Сообщения">+ ${arr.length}</button>${dep?'':`<button data-rm="${m}" aria-label="Удалить остановку">✕</button>`}</div>${open===k?geo+checks(arr,`data-msg="${k}"`):''}</li>`}
+ $('list').innerHTML=html;
+ $('quick').innerHTML=f.svc.map(s=>`<button class="grow" data-try="${s.id}">${esc(s.name)}</button>`).join('');
+ $('rad').value=cfg.rad||60;
+ $('ord').innerHTML=['a','d'].map(t=>`<p><b>${t==='a'?'Прибытие':'Отправление'}</b></p>`+I().ord[t].map(([k,on],n)=>`<div class="row"><label class="grow"><input type="checkbox" data-on="${t}:${n}" ${on?'checked':''}> ${PART[k]}</label><button data-mv="${t}:${n}:-1" aria-label="Выше">↑</button><button data-mv="${t}:${n}:1" aria-label="Ниже">↓</button></div>`).join('')).join('');
+ $('phr').innerHTML=Object.keys(PH).map(k=>`<p>${I().ph[k]?'✓ ':''}${PH[k]}<br><input type="file" data-ph="${k}" accept="audio/*,.m4a,audio/mp4"></p>`).join('');
+ $('svc').innerHTML=I().svc.map(s=>`<div class="row"><span class="grow">${esc(s.name)}</span><button data-try="${s.id}">Слушать</button><button data-rms="${s.id}">✕</button></div>`).join('');
+ $('fin').innerHTML=checks(f.fin,'data-fin');
+ $('ext').innerHTML=f.ext.map((x,n)=>`<div class="row"><select class="grow" data-x="${n}" data-k="id">${I().svc.map(s=>`<option value="${s.id}" ${s.id===x.id?'selected':''}>${esc(s.name)}</option>`).join('')}</select><label>каждые <input type="number" min="1" style="width:4.5em" data-x="${n}" data-k="every" value="${x.every}"></label><label>с записи № <input type="number" min="0" style="width:4.5em" data-x="${n}" data-k="from" value="${x.from}"></label><button data-rmx="${n}">✕</button></div>`).join('');
+}
+
+function stop(){run++;stopCur?.();stopCur=null;audio.pause();window.speechSynthesis?.cancel();$('play').textContent='Пуск'}
+async function sound(key){
+ const b=await get(key);if(!b)return;
+ const url=URL.createObjectURL(b);
+ await new Promise(ok=>{stopCur=ok;audio.src=url;audio.onended=audio.onerror=ok;audio.play().catch(ok)});
+ URL.revokeObjectURL(url);
+}
+function say(text){return new Promise(ok=>{if(!window.speechSynthesis)return ok();const u=new SpeechSynthesisUtterance(text);u.lang='ru-RU';u.onend=u.onerror=ok;stopCur=ok;speechSynthesis.speak(u)})}
+
+async function play(){
+ const f=I(),i=f.i,n=i>>1,d=i&1,s=f.st[n];if(!s)return;
+ const my=++run,end=limit();$('play').textContent='Стоп';
+ const q=[],rec=id=>q.push(()=>sound(id));
+ const phrase=k=>q.push(()=>I().ph[k]?sound(I().ph[k]):k==='last'?null:say(PH[k]));
+ const add=id=>{if(svcName(id))rec(id)};
+ const custom=end<f.st.length-1,atEnd=d?n+1===end:n===end;
+ const act={
+  gong:()=>q.push(()=>{if(f.ph.gong)return sound(f.ph.gong);mem.chime??=chime();return sound('chime')}),
+  stop:()=>phrase('stop'),name:()=>rec(s.id),next:()=>phrase('next'),nname:()=>rec(f.st[n+1].id),
+  pre:()=>{if(atEnd)phrase('pre')},to:()=>{if(custom)phrase('to')},tname:()=>{if(custom)rec(f.st[end].id)},
+  last:()=>{if(d?custom:atEnd)phrase('last')},
+  msg:()=>{s[d?'d':'a'].forEach(add);if(!d&&atEnd)f.fin.forEach(add)},
+  rep:()=>f.ext.forEach(x=>{const a=2*f.st.findIndex(y=>y.num>=x.from);if(a>=0&&i>=a&&(i-a)%Math.max(1,x.every)===0)add(x.id)})};
+ I().ord[d?'d':'a'].forEach(([k,on])=>{if(on)act[k]()});
+ for(const step of q){await step();if(my!==run)return}
+ stop();if(f.i===i&&i<2*end){f.i++;save()}render();
+}
+
+function go(n){stop();I().i=n;save();render();}
+$('play').onclick=()=>$('play').textContent==='Стоп'?stop():play();
+$('prev').onclick=()=>go(I().i-1);
+$('next').onclick=()=>go(I().i+1);
+$('sel').onchange=e=>{stop();cfg.cur=+e.target.value;save();render()};
+$('add').onclick=()=>{stop();const nf=blank();fix(nf);cfg.inf.push(nf);cfg.cur=cfg.inf.length-1;save();render()};
+let armed=0;
+$('del').onclick=e=>{const b=e.target;if(!armed){armed=1;b.textContent='Точно?';setTimeout(()=>{armed=0;b.textContent='Удалить'},3000);return}
+ armed=0;b.textContent='Удалить';stop();cfg.inf.splice(cfg.cur,1);if(!cfg.inf.length){cfg.inf=[blank()];fix(cfg.inf[0])}cfg.cur=0;save();render()};
+['line','name'].forEach(k=>$(k).onchange=e=>{I()[k]=e.target.value;save();render()});
+$('term').onchange=e=>{stop();I().term=e.target.value;save();render()};
+$('addx').onclick=()=>{if(!I().svc.length)return $('ext').textContent='Сначала загрузите служебные сообщения.';I().ext.push({id:I().svc[0].id,every:3,from:1});save();render()};
+
+async function files(input,fn){const bad=[];stop();
+ for(const file of input.files){const base=file.name.normalize('NFC').replace(/\.[^.]+$/,'').trim();const id=uid();if(fn(base,id)===false)bad.push(file.name);else await put(id,/\.m4a$/i.test(file.name)?new Blob([file],{type:'audio/mp4'}):file)}
+ input.value='';save();render();if(bad.length)$('board').innerHTML='<b>Не загружены</b>'+esc(bad.join(', '))+'<br>Проверьте имя файла'}
+$('fst').onchange=e=>files(e.target,(base,id)=>{const m=base.match(/^(\d+)[\s._-]+(.+)$/);if(!m)return false;
+ const f=I(),num=+m[1],old=f.st.find(s=>s.num===num);f.st=f.st.filter(s=>s!==old);
+ f.st.push({id,num,name:m[2],a:old?.a||[],d:old?.d||[]});f.st.sort((a,b)=>a.num-b.num)});
+$('fsv').onchange=e=>files(e.target,(name,id)=>{I().svc.push({id,name})});
+
+document.addEventListener('click',e=>{const d=e.target.dataset;
+ if(d.go!==undefined)go(+d.go);
+ if(d.open!==undefined)render(d.open);
+ if(d.rm!==undefined){stop();I().st.splice(+d.rm,1);save();render()}
+ if(d.try){stop();run++;sound(d.try)}
+ if(d.rms){stop();I().svc=I().svc.filter(s=>s.id!==d.rms);[I()].forEach(f=>{f.ext=f.ext.filter(x=>x.id!==d.rms);f.fin=f.fin.filter(x=>x!==d.rms);f.st.forEach(s=>['a','d'].forEach(k=>s[k]=s[k].filter(x=>x!==d.rms)))});save();render()}
+ if(d.mv){const[t,n,s]=d.mv.split(':'),a=I().ord[t],m=+n+ +s;if(a[m]){[a[+n],a[m]]=[a[m],a[+n]];save();render()}}
+ if(d.rmx!==undefined){I().ext.splice(+d.rmx,1);save();render()}
+});
+document.addEventListener('change',e=>{const t=e.target,d=t.dataset,tog=a=>t.checked?[...a,t.value]:a.filter(x=>x!==t.value);
+ if(d.msg!==undefined){const[m,k]=d.msg.split(':'),s=I().st[+m];s[k]=tog(s[k]);save();render(d.msg)}
+ if(d.ph)files(t,(b,id)=>{I().ph[d.ph]=id});
+ if(d.on){const[k,n]=d.on.split(':');I().ord[k][+n][1]=t.checked;save()}
+ if(d.fin!==undefined){I().fin=tog(I().fin);save()}
+ if(d.x!==undefined){I().ext[+d.x][d.k]=d.k==='id'?t.value:+t.value;save()}
+});
+
+function chime(){const r=8000,n=r*1.2,v=new DataView(new ArrayBuffer(44+n*2)),w=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+ w(0,'RIFF');v.setUint32(4,36+n*2,true);w(8,'WAVEfmt ');[[16,16,4],[20,1,2],[22,1,2],[24,r,4],[28,r*2,4],[32,2,2],[34,16,2]].forEach(([o,x,l])=>l===4?v.setUint32(o,x,true):v.setUint16(o,x,true));w(36,'data');v.setUint32(40,n*2,true);
+ for(let i=0;i<n;i++){const t=i/r,b=t<.45,u=b?t:t-.45;v.setInt16(44+i*2,Math.sin(2*Math.PI*(b?784:587)*u)*Math.exp(-4*u)*12000,true)}
+ return new Blob([v],{type:'audio/wav'})}
+
+$('rev').onclick=()=>{stop();const f=structuredClone(I());f.id=uid();f.name+=' (обратно)';f.st.reverse().forEach((s,n)=>s.num=n+1);f.term='';f.i=0;cfg.inf.push(f);cfg.cur=cfg.inf.length-1;save();render()};
+
+let watch=null,seen='',lock=null;
+const gmsg=t=>$('gst').textContent=t;
+function dist([a,b],c){const k=Math.PI/180;return 6371000*Math.hypot((c.latitude-a)*k,(c.longitude-b)*k*Math.cos(a*k))}
+function onPos({coords:c}){
+ if(c.accuracy>100)return gmsg(`Слабый сигнал GPS (±${Math.round(c.accuracy)} м)`);
+ const f=I(),n=f.i>>1,d=f.i&1,s=f.st[n];if(!s?.pos)return gmsg('У этой остановки нет координат. Переключайте вручную.');
+ const m=dist(s.pos,c),r=cfg.rad||60,key=f.id+':'+s.id;gmsg(`${s.name}: ${Math.round(m)} м`);
+ if(m<=r)seen=key;
+ if($('play').textContent==='Стоп')return;
+ if(d?seen===key&&m>r+20:m<=r){if(d)seen='';play()}
+}
+$('gps').onchange=async e=>{
+ if(!e.target.checked){navigator.geolocation?.clearWatch(watch);lock?.release();lock=null;return gmsg('GPS выключен')}
+ if(!navigator.geolocation){e.target.checked=false;return gmsg('GPS здесь недоступен')}
+ gmsg('Жду сигнал GPS…');
+ watch=navigator.geolocation.watchPosition(onPos,()=>gmsg('Нет доступа к GPS. Откройте файл приложения со своего сайта (https).'),{enableHighAccuracy:true});
+ try{lock=await navigator.wakeLock?.request('screen')}catch(x){}
+};
+$('rad').onchange=e=>{cfg.rad=Math.max(20,+e.target.value||60);save()};
+document.addEventListener('click',e=>{const m=e.target.dataset.here;if(m===undefined)return;const s=I().st[+m];
+ if(!navigator.geolocation)return gmsg('GPS здесь недоступен');
+ navigator.geolocation.getCurrentPosition(({coords:c})=>{s.pos=[+c.latitude.toFixed(6),+c.longitude.toFixed(6)];save();render(m+':a')},()=>e.target.textContent='Нет GPS',{enableHighAccuracy:true})});
+document.addEventListener('change',e=>{const m=e.target.dataset.geo;if(m===undefined)return;const v=e.target.value.split(/[,;\s]+/).filter(Boolean).map(Number);
+ I().st[+m].pos=v.length===2&&v.every(Number.isFinite)?v:null;save();render(m+':a')});
+
+const note=t=>$('msg').textContent=t;
+const ids=c=>[...new Set(c.inf.flatMap(f=>[...f.st.map(s=>s.id),...f.svc.map(s=>s.id),...Object.values(f.ph)]))];
+$('bk').onclick=async()=>{try{
+ note('Собираю архив…');const zip=new JSZip(),files={};let lost=0;
+ for(const id of ids(cfg)){const b=await get(id);if(!b){lost++;continue}
+  const ext=/mp4|m4a/.test(b.type)?'m4a':/mpeg/.test(b.type)?'mp3':/wav/.test(b.type)?'wav':/ogg/.test(b.type)?'ogg':'bin';
+  files[id]={path:`audio/${id}.${ext}`,type:b.type};zip.file(files[id].path,await b.arrayBuffer())}
+ zip.file('backup.json',JSON.stringify({app:'informator',v:1,cfg,files},null,1));
+ const data=await zip.generateAsync({type:'blob'}),filename=`informator-${new Date().toISOString().slice(0,10)}.zip`;
+ const dl=await window.claude?.use('downloads');
+ if(dl)await dl.save({filename,data});
+ else{const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=filename;a.click()}
+ note(lost?`Архив готов, но не найдено записей: ${lost}`:'Архив готов');
+}catch(e){note(e.code==='declined'?'Сохранение отменено':'Не удалось сохранить архив. Попробуйте открыть страницу в браузере.')}};
+$('rs').onchange=async e=>{const file=e.target.files[0];if(!file)return;stop();try{
+ note('Восстанавливаю…');const zip=await JSZip.loadAsync(file);
+ const b=JSON.parse(await zip.file('backup.json').async('string'));
+ if(b.app!=='informator'||!b.cfg?.inf?.length)throw 0;
+ const list=[];for(const id of Object.keys(b.files)){const x=b.files[id];list.push([id,new Blob([await zip.file(x.path).async('arraybuffer')],{type:x.type})])}
+ for(const[id,blob]of list)await put(id,blob);
+ cfg=b.cfg;cfg.inf.forEach(fix);await save();render();note('Восстановлено');
+}catch(x){note('Не получилось прочитать архив. Нужен архив, сохранённый этим приложением.')}
+ e.target.value=''};
+
+(async()=>{try{const o=indexedDB.open('informator',1);o.onupgradeneeded=()=>o.result.createObjectStore('kv');db=await req(o);cfg=await get('cfg')||cfg;cfg.inf.forEach(f=>{if(f.st.some(s=>!s.a)){f.st=[];f.i=0;f.term=''}})}catch(e){}cfg.inf.forEach(fix);delete cfg.svc;delete cfg.ph;delete cfg.ord;render()})();
+</script>
+</body>
+</html>
