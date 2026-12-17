@@ -106,7 +106,9 @@ async function sound(key){
  await new Promise(ok=>{stopCur=ok;audio.src=url;audio.onended=audio.onerror=ok;audio.play().catch(ok)});
  URL.revokeObjectURL(url);
 }
-function say(text){return new Promise(ok=>{if(!window.speechSynthesis)return ok();const u=new SpeechSynthesisUtterance(text);u.lang='ru-RU';u.onend=u.onerror=ok;stopCur=ok;speechSynthesis.speak(u)})}
+function say(text){return new Promise(ok=>{let t;const mute=()=>{$('board').insertAdjacentHTML('beforeend','<br><small>Голос устройства не отвечает, фраза пропущена</small>')},done=()=>{clearTimeout(t);ok()},fail=()=>{window.speechSynthesis?.cancel();mute();done()};
+ if(!window.speechSynthesis){mute();return ok()}
+ const u=new SpeechSynthesisUtterance(text);u.lang='ru-RU';u.onstart=()=>{clearTimeout(t);t=setTimeout(done,4000+text.length*150)};u.onend=done;u.onerror=done;stopCur=done;t=setTimeout(fail,2500);speechSynthesis.speak(u)})}
 
 async function play(){
  const f=I(),i=f.i,n=i>>1,d=i&1,s=f.st[n];if(!s)return;
@@ -123,7 +125,7 @@ async function play(){
   msg:()=>{s[d?'d':'a'].forEach(add);if(!d&&atEnd)f.fin.forEach(add)},
   rep:()=>f.ext.forEach(x=>{const a=2*f.st.findIndex(y=>y.num>=x.from);if(a>=0&&i>=a&&(i-a)%Math.max(1,x.every)===0)add(x.id)})};
  I().ord[d?'d':'a'].forEach(([k,on])=>{if(on)act[k]()});
- for(const step of q){await step();if(my!==run)return}
+ for(const step of q){try{await step()}catch(e){}if(my!==run)return}
  stop();if(f.i===i&&i<2*end){f.i++;save()}render();
 }
 
